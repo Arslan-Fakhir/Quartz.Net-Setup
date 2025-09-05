@@ -1,0 +1,118 @@
+using Microsoft.AspNetCore.Builder;
+using Quartz;
+using System;
+using System.Collections.Specialized;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Add services to the container.
+
+builder.Services.AddControllers();
+// Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen();
+
+string connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+
+// Add Quartz services to the container with (ASP.NET Core) ---------------------> Starts here
+builder.Services.AddQuartz(quartz => 
+{
+    quartz.Properties["quartz.jobStore.tablePrefix"] = "QRTZ_";
+    quartz.UseDefaultThreadPool(x => x.MaxConcurrency = 5);
+    quartz.MisfireThreshold = TimeSpan.FromSeconds(10);
+    quartz.UsePersistentStore(x =>
+    {
+        x.UseProperties = true;
+        x.UseMySql(connectionString);
+        x.UseSystemTextJsonSerializer();
+        x.PerformSchemaValidation = true;
+    });
+});
+builder.Services.AddQuartzHostedService(quartz =>
+{
+    quartz.AwaitApplicationStarted = true;
+    quartz.WaitForJobsToComplete = true;
+});  //                                                     <--------------------- Ends here
+
+builder.Services.AddSingleton<Dependency>();
+
+var app = builder.Build();
+
+// Schedule a job ---------------------------------------------------------------> Starts here
+var jobKey = new JobKey("Job-Key-Name","Jobs-Group");
+
+// Create a trigger that fires every 2 seconds, starting 5 seconds from now
+var jobTrigger = TriggerBuilder.Create()
+    .WithIdentity("trigger-name3", "test-triggers-Group3")
+    .ForJob(jobKey)
+    .UsingJobData(new JobDataMap
+    {
+        ["messageJobTrigger"] = "Message on job detail!"
+    })
+    .StartAt(DateTimeOffset.Now.AddSeconds(5))
+    .WithSimpleSchedule(x => x.WithIntervalInSeconds(2).RepeatForever())
+    .Build();
+
+// Define the job and tie it to our OurTestJob class
+var jobDetail = JobBuilder
+    .Create<OurTestJob>()
+    .WithIdentity(jobKey)
+    .SetJobData(new JobDataMap
+    { ["messageJobDetail"] = "Message on job detail!"
+    })
+    .Build();
+
+// Schedule the job if it doesn't already exist
+var scheduler = await app.Services
+    .GetRequiredService<ISchedulerFactory>()
+    .GetScheduler();
+scheduler.Context.Add("message", "Message from scheduler!");
+
+if (!await scheduler.CheckExists(jobKey))
+{
+    await scheduler.ScheduleJob(jobDetail, jobTrigger);
+}
+
+//                                                     <--------------------- Ends here
+
+
+// Configure the HTTP request pipeline.
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+
+app.UseHttpsRedirection();
+
+app.UseAuthorization();
+
+app.MapControllers();
+
+app.Run();
+
+sealed class OurTestJob(Dependency _dependency) : IJob
+{
+    public Task Execute(IJobExecutionContext context)
+    {
+        var messageFromJobDetail = (string)context.JobDetail.JobDataMap.Get("messageJobDetail");    //.JobDetail.JobDataMap.Get("message");
+
+        _dependency.WriteLine($"1. Job Detail: {messageFromJobDetail}");
+
+        var messageFromJobTrigger =(string)context.Trigger.JobDataMap.Get("messageJobTrigger");
+        _dependency.WriteLine($"2. Job Trigger: {messageFromJobTrigger}");
+
+        var messageFromScheduler =(string)context.Scheduler.Context.Get("message");
+        _dependency.WriteLine($"3. Scheduler: {messageFromScheduler}\n");
+        return Task.CompletedTask;
+    }
+}
+
+public sealed class  Dependency
+{
+    public void WriteLine(string message)
+    {
+        Console.WriteLine("This is the dependency");
+        Console.WriteLine(message);
+    }
+}

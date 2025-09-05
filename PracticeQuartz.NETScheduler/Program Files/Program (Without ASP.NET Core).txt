@@ -1,0 +1,92 @@
+//   This is alternative way to configure Quartz.NET without using ASP.NET Core DI
+
+
+
+
+
+using Microsoft.AspNetCore.Builder;
+using Quartz;
+using System;
+using System.Collections.Specialized;
+
+var builder = WebApplication.CreateBuilder(args);
+
+// Add services to the container.
+
+builder.Services.AddControllers();
+// Learn more about configuring Swagger/OpenAPI at https://aka.ms/aspnetcore/swashbuckle
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen();
+
+string connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+
+
+var app = builder.Build();
+
+
+
+NameValueCollection properties = new() // Alternative way without ASP.NET Core DI --------> starting point
+{
+    ["quartz.jobStore.tablePrefix"] = "QRTZ_",
+};
+IScheduler scheduler = await SchedulerBuilder
+    .Create(properties)
+    .UseDefaultThreadPool(x => x.MaxConcurrency = 5)
+    .WithMisfireThreshold(TimeSpan.FromSeconds(10))
+    .UsePersistentStore(x =>
+    {
+        x.UseProperties = true;
+        x.UseMySql(connectionString);
+        x.UseSystemTextJsonSerializer();
+        x.PerformSchemaValidation = true;
+    })
+    .BuildScheduler();
+
+await scheduler.Start(); // Alternative way without ASP.NET Core DI --------> ending point
+
+// Define a job key
+var jobKey = new JobKey("Job-Key-Name", "Test-Jobs-Group");
+
+// Create a trigger that fires every 2 seconds, starting 5 seconds from now
+var jobTrigger = TriggerBuilder.Create()
+    .WithIdentity("trigger-name", "test-triggers-Group")
+    .ForJob(jobKey)
+    .StartAt(DateTimeOffset.Now.AddSeconds(5))
+    .WithSimpleSchedule(x => x.WithIntervalInSeconds(2).RepeatForever())
+    .Build();
+
+// Define the job and tie it to OurTestJob class
+var jobDetail = JobBuilder
+    .Create<OurTestJob>()
+    .WithIdentity(jobKey)
+    .Build();
+
+await scheduler.ScheduleJob(jobDetail, jobTrigger); // Schedule the job with the trigger
+
+
+
+
+// Configure the HTTP request pipeline.
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
+
+app.UseHttpsRedirection();
+
+app.UseAuthorization();
+
+app.MapControllers();
+
+app.Run();
+
+
+sealed class OurTestJob : IJob
+{
+    public Task Execute(IJobExecutionContext context)
+    {
+        Console.WriteLine("Hello, world!");
+        return Task.CompletedTask;
+    }
+}
